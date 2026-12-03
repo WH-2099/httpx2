@@ -101,8 +101,7 @@ class HTTP2Connection(ConnectionInterface):
 
                 self._sent_connection_init = True
 
-                # Initially start with just 1 until the remote server provides
-                # its max_concurrent_streams value
+                # Start with one stream until the server sends its first SETTINGS frame.
                 self._max_streams = 1
 
                 # Revoked permits still held by active or queued requests.
@@ -365,25 +364,23 @@ class HTTP2Connection(ConnectionInterface):
             elif isinstance(event, h2.events.ConnectionTerminated):
                 self._connection_terminated = event
 
-    def _receive_remote_settings_change(self, event: h2.events.RemoteSettingsChanged) -> None:
-        max_concurrent_streams = event.changed_settings.get(h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS)
-        if max_concurrent_streams:
-            new_max_streams = min(
-                max_concurrent_streams.new_value,
-                self._h2_state.local_settings.max_concurrent_streams,
-            )
-            if new_max_streams and new_max_streams != self._max_streams:
-                # Never wait for permits while holding the read lock.
-                while new_max_streams > self._max_streams:
-                    if self._max_streams_deficit > 0:
-                        self._max_streams_deficit -= 1
-                    else:
-                        self._max_streams_semaphore.release()
-                    self._max_streams += 1
-                while new_max_streams < self._max_streams:
-                    if not self._max_streams_semaphore.acquire_if_available():
-                        self._max_streams_deficit += 1
-                    self._max_streams -= 1
+    def _update_max_streams(self) -> None:
+        new_max_streams = min(
+            self._h2_state.remote_settings.max_concurrent_streams,
+            self._h2_state.local_settings.max_concurrent_streams,
+        )
+        if new_max_streams:
+            # Never wait for permits while holding the read lock.
+            while new_max_streams > self._max_streams:
+                if self._max_streams_deficit > 0:
+                    self._max_streams_deficit -= 1
+                else:
+                    self._max_streams_semaphore.release()
+                self._max_streams += 1
+            while new_max_streams < self._max_streams:
+                if not self._max_streams_semaphore.acquire_if_available():
+                    self._max_streams_deficit += 1
+                self._max_streams -= 1
 
     def _response_closed(self, stream_id: int) -> None:
         with self._state_lock:
@@ -443,7 +440,8 @@ class HTTP2Connection(ConnectionInterface):
                 events: list[h2.events.Event] = self._h2_state.receive_data(data)
                 for event in events:
                     if isinstance(event, h2.events.RemoteSettingsChanged):
-                        self._receive_remote_settings_change(event)
+                        self._update_max_streams()
+                        break
 
         return events
 

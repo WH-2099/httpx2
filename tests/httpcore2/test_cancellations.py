@@ -306,10 +306,13 @@ async def test_h2_queued_request_after_stream_limit_decrease(cancel_waiter: bool
 
 
 @pytest.mark.anyio
-async def test_h2_stream_limit_capacity() -> None:
+@pytest.mark.parametrize(
+    "initial_settings", [{}, {hyperframe.frame.SettingsFrame.MAX_CONCURRENT_STREAMS: 2}], ids=["omitted", "explicit"]
+)
+async def test_h2_stream_limit_capacity(initial_settings: dict[int, int]) -> None:
     origin = httpcore2.Origin(b"https", b"example.com", 443)
     buffer = [
-        hyperframe.frame.SettingsFrame(settings={hyperframe.frame.SettingsFrame.MAX_CONCURRENT_STREAMS: 2}).serialize(),
+        hyperframe.frame.SettingsFrame(settings=initial_settings).serialize(),
         *[
             hyperframe.frame.HeadersFrame(
                 stream_id=stream_id,
@@ -319,6 +322,7 @@ async def test_h2_stream_limit_capacity() -> None:
             for stream_id in (1, 3)
         ],
         hyperframe.frame.SettingsFrame(settings={hyperframe.frame.SettingsFrame.MAX_CONCURRENT_STREAMS: 1}).serialize(),
+        hyperframe.frame.SettingsFrame(settings={hyperframe.frame.SettingsFrame.HEADER_TABLE_SIZE: 2048}).serialize(),
         hyperframe.frame.DataFrame(stream_id=3, data=b"response b").serialize(),
         hyperframe.frame.DataFrame(stream_id=1, data=b"response a", flags=["END_STREAM"]).serialize(),
         hyperframe.frame.SettingsFrame(settings={hyperframe.frame.SettingsFrame.MAX_CONCURRENT_STREAMS: 2}).serialize(),
