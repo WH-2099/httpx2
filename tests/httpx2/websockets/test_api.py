@@ -549,12 +549,15 @@ class TestReceivePing:
             wsproto.events.CloseConnection(1000, ""),
         ]
 
-    async def test_async_receive_ping(self) -> None:
+    async def test_async_receive_ping_with_buffered_messages(self) -> None:
         class MockAsyncNetworkStream(AsyncNetworkStream):
             def __init__(self) -> None:
                 self.connection = wsproto.connection.Connection(wsproto.connection.ConnectionType.SERVER)
                 self.events_to_send = [
-                    wsproto.events.Ping(b"SERVER_PING"),
+                    wsproto.events.TextMessage("first"),
+                    wsproto.events.Ping(b"first"),
+                    wsproto.events.TextMessage("second"),
+                    wsproto.events.Ping(b"second"),
                     wsproto.events.CloseConnection(1000),
                 ]
 
@@ -572,14 +575,16 @@ class TestReceivePing:
                 pass
 
         stream = MockAsyncNetworkStream()
-        async with AsyncWebSocketSession(stream):
-            await anyio.sleep(0.1)
+        async with AsyncWebSocketSession(stream, queue_size=1, keepalive_ping_interval_seconds=None) as session:
+            await anyio.wait_all_tasks_blocked()
+            assert list(stream.connection.events()) == [wsproto.events.Pong(b"first")]
+            assert await session.receive_text(timeout=1) == "first"
 
-        received_events = list(stream.connection.events())
-        assert received_events == [
-            wsproto.events.Pong(b"SERVER_PING"),
-            wsproto.events.CloseConnection(1000, ""),
-        ]
+            await anyio.wait_all_tasks_blocked()
+            assert list(stream.connection.events()) == [wsproto.events.Pong(b"second")]
+            assert await session.receive_text(timeout=1) == "second"
+
+        assert list(stream.connection.events()) == [wsproto.events.CloseConnection(1000, "")]
 
     async def test_receive_unsolicited_pong(self) -> None:
         class MockNetworkStream(NetworkStream):
